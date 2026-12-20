@@ -1283,6 +1283,24 @@ impl<'a> MppServer<'a> {
         let (credential_address, _signature_expiration_ledger) =
             legacy_credential_fields(&auth_entry.credentials)?;
 
+        let expected_network = caip2_for_passphrase(&self.network_passphrase)?;
+        let expected_source = format!("did:pkh:{}:{}", expected_network, credential_address);
+        match &credential.source {
+            Some(source) => {
+                if source != &expected_source {
+                    return Err(MppError::PayerSourceMismatch {
+                        source: source.clone(),
+                        payer: credential_address.to_string(),
+                    });
+                }
+            }
+            None => {
+                return Err(MppError::PayerSourceMismatch {
+                    source: "".into(),
+                    payer: credential_address.to_string(),
+                });
+            }
+        }
         // The spec: the auth entry expiration MUST NOT exceed
         // currentLedger + ceil((expires-now) / DEFAULT_LEDGER_CLOSE_TIME).
         // When the challenge omits `expires`, clients default to

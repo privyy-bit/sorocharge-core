@@ -108,6 +108,9 @@ pub enum MppError {
     /// fails) and by client challenge-parsing logic when the `request` parameter
     /// fails to decode or deserialize. Audited for issue #294; no mismatch found.
     InvalidChargeRequest { reason: String },
+    /// The credential's stated source DID does not match the network and account
+    /// of the auth entry's payer, or is missing when required by the spec.
+    PayerSourceMismatch { source: String, payer: String },
     /// A network identifier this crate does not have a CAIP-2 mapping for.
     ///
     /// Returned by `caip2_for_passphrase` in `network.rs` when given a network
@@ -488,6 +491,7 @@ impl MppError {
                 ("invalid-payload", "Invalid Payment Payload", 402, true)
             }
             Self::ForbiddenCredentialType
+            | Self::PayerSourceMismatch { .. }
             | Self::HashAlreadyConsumed
             | Self::PushModeForbidsFeePayer
             | Self::ServerAddressConflict
@@ -724,6 +728,14 @@ mod problem_details_tests {
                 402,
             ),
             (MppError::ServerAddressConflict, "verification-failed", 402),
+            (
+                MppError::PayerSourceMismatch {
+                    source: "did:pkh:stellar:testnet:A".into(),
+                    payer: "A".into(),
+                },
+                "verification-failed",
+                402,
+            ),
             (
                 MppError::RpcFailed {
                     reason: "test".into(),

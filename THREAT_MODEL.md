@@ -34,6 +34,14 @@ The payer controls the signing key for the payer address.
 
 ### 2. Malicious/Compromised Resource Server (Payee/Facilitator)
 
+The payee/facilitator receives a signed credential from a payer and verifies it before submitting it to the network.
+
+**Defended against:**
+- **Challenge-parameter tampering**: Resource servers or intermediaries cannot tamper with the MPP challenge parameters (such as amount, currency, recipient, or external ID) because the client-signed payload binds cryptographically to the exact challenge hash/nonce (`challenge.id` and challenge request fields verified in `sorocharge-mpp`). Any alteration invalidates the challenge match.
+- **Push-mode hash replay and front-running**: In MPP push mode, credentials carry a signed content hash (`payload.hash`). Replaying a push-mode credential or attempting to front-run submission is mitigated by challenge expiration checking (`expires`), single-use challenge tracking on the resource server, and verifying that the submitted payload hash matches the expected challenge request structure.
+- **Payer overcharge**: A malicious resource server cannot overcharge a payer because `verify_entry` and the MPP charge intent verification strictly enforce that the requested amount, asset contract, and recipient in the payment challenge match the signed authorization entry byte-for-byte. Any discrepancy in amount or asset triggers an immediate failure.
+- **Fee-burn by replayed settles**: Replaying a settled charge transaction or submission is mitigated by checking whether the nonce and valid-until ledger have already been processed, combined with Soroban's native transaction sequence/nonce guarantees and transaction expiration ledgers (`valid_until_ledger`).
+
 The payee/facilitator receives a signed credential from a payer and verifies it before
 submitting it to the network.
 

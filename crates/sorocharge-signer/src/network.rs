@@ -8,6 +8,28 @@ const TESTNET_PASSPHRASE: &str = "Test SDF Network ; September 2015";
 /// Maximum number of attempts for [`retry_get`] before giving up.
 const MAX_RETRY_ATTEMPTS: u32 = 3;
 
+/// Configuration for [`retry_get_with_config`], controlling attempts,
+/// base delay, and maximum delay bounds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RetryConfig {
+    /// Maximum number of attempt tries (default 3).
+    pub max_attempts: u32,
+    /// Base delay for exponential backoff (default 1 second).
+    pub base_delay: Duration,
+    /// Maximum delay cap for exponential backoff (default 30 seconds).
+    pub max_delay: Duration,
+}
+
+impl Default for RetryConfig {
+    fn default() -> Self {
+        Self {
+            max_attempts: MAX_RETRY_ATTEMPTS,
+            base_delay: Duration::from_secs(1),
+            max_delay: Duration::from_secs(30),
+        }
+    }
+}
+
 /// Maps a Stellar network passphrase to its CAIP-2 identifier.
 ///
 /// Exists so the x402 and MPP adapters share one mapping instead of each
@@ -84,23 +106,63 @@ pub async fn retry_get<F, E>(
 where
     F: Fn(String) -> E,
 {
+    retry_get_with_config(http, url, RetryConfig::default(), map_error).await
+}
+
+/// Retries an HTTP GET request with caller-configurable attempts, base delay,
+/// maximum delay, and jittered exponential backoff.
+///
+/// Jitter formula applied:
+/// `jittered_delay = base_delay * 2^(attempt - 1)` capped at `max_delay`, 
+/// with full jitter applied via `getrandom` entropy mapped into `[0, jittered_delay)`.
+pub async fn retry_get_with_config<F, E>(
+    http: &reqwest::Client,
+    url: impl reqwest::IntoUrl + Clone,
+    config: RetryConfig,
+    map_error: F,
+) -> Result<reqwest::Response, E>
+where
+    F: Fn(String) -> E,
+{
+    let max_attempts = if config.max_attempts == 0 { 1 } else { config.max_attempts };
     let mut attempt = 0u32;
     let mut last_error = map_error("exhausted retries".to_string());
-    while attempt < MAX_RETRY_ATTEMPTS {
+    while attempt < max_attempts {
         attempt += 1;
         match http.get(url.clone()).send().await {
             Ok(resp) => {
-                // Protocol-level responses (200, 402, 5xx, …) are deliberate
-                // server answers, not transient failures: return them as-is.
                 return Ok(resp);
             }
             Err(e) => {
                 last_error = map_error(format!("request attempt {attempt} failed: {e}"));
-                if attempt < MAX_RETRY_ATTEMPTS {
-                    // Exponential backoff: 1s, 2s, 4s, …
-                    let backoff =
-                        Duration::from_secs(2u64.saturating_pow(attempt.saturating_sub(1)));
-                    tokio::time::sleep(backoff).await;
+                if attempt < max_attempts {
+                    let exponential_secs = config.base_delay
+                        .as_secs_f64()
+                        .mul_add(2.0f64.powi(i32::try_from(attempt.saturating_sub(1)).unwrap_or(31)), 0.0);
+                    let base_backoff = Duration::from_secs_f64(exponential_secs);
+                    let capped_backoff = if base_backoff > config.max_delay {
+                        config.max_delay
+                    } else {
+                        base_backoff
+                    };
+                    
+                    // Full jitter: pick a random duration between 0 and capped_backoff
+                    let jittered = if capped_backoff.as_nanos() > 0 {
+                        let mut buf = [0u8; 8];
+                        let jitter_dur = if getrandom::fill(&mut buf).is_ok() {
+                            let rand_val = u64::from_le_bytes(buf);
+                            let nanos = capped_backoff.as_nanos();
+                            let chosen = (u128::from(rand_val)) % nanos;
+                            Duration::from_nanos(u64::try_from(chosen).unwrap_or(u64::MAX))
+                        } else {
+                            capped_backoff / 2
+                        };
+                        jitter_dur
+                    } else {
+                        Duration::ZERO
+                    };
+
+                    tokio::time::sleep(jittered).await;
                 }
             }
         }
@@ -173,6 +235,26 @@ mod tests {
                 matches!(result, Err(TestError { ref reason }) if reason.contains("request attempt 3")),
                 "expected all {MAX_RETRY_ATTEMPTS} attempts to be reported, got {result:?}"
             );
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn retry_respects_custom_config_and_paused_time_bounds() {
+            let (http, url) = refused_client().await;
+            let config = RetryConfig {
+                max_attempts: 3,
+                base_delay: Duration::from_millis(200),
+                max_delay: Duration::from_secs(2),
+            };
+            let start = tokio::time::Instant::now();
+            let result = retry_get_with_config(&http, url, config, |reason| TestError { reason }).await;
+            let elapsed = start.elapsed();
+            assert!(
+                matches!(result, Err(TestError { ref reason }) if reason.contains("request attempt 3")),
+                "expected 3 attempts, got {result:?}"
+            );
+            // With full jitter and exponential backoff (200ms base for attempt 1, 400ms for attempt 2),
+            // total elapsed time under paused time must not exceed the sum of upper bounds.
+            assert!(elapsed <= Duration::from_millis(600), "delay exceeded max jittered bounds: {elapsed:?}");
         }
 
         #[derive(Debug, PartialEq, Eq)]
