@@ -1354,6 +1354,7 @@ impl<'a> MppServer<'a> {
         .await?
         .sequence;
 
+let (credential_address, _signature_expiration_
         // The spec: the auth entry expiration MUST NOT exceed
         // currentLedger + ceil((expires-now) / DEFAULT_LEDGER_CLOSE_TIME).
         // `challenge_expires` already rejected a credential without `expires`,
